@@ -1,0 +1,167 @@
+name: JusteDM
+
+# Teste les règles de navigation, compile l'app iPhone et publie un fichier .ipa non signé,
+# à installer avec Sideloadly ou AltStore quand on n'a pas de Mac.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Tests et app iPhone
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      # Pour publier le fichier .ipa dans les versions du dépôt.
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Outils disponibles
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          node --version
+
+      - name: Tests des règles (JavaScript)
+        run: node --test tests/*.test.js
+
+      - name: Tests des règles (Swift)
+        run: swift test --package-path Core
+
+      - name: Compilation de l'app
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -quiet \
+            -project JusteDM.xcodeproj \
+            -scheme JusteDM \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Signatures des méthodes déléguées
+        run: |
+          # Une méthode déléguée dont la signature ne correspond plus au SDK n'est jamais
+          # appelée, sans erreur de compilation. Le compilateur le signale par cet avertissement.
+          if grep -n "nearly matches" "$RUNNER_TEMP/build.log"; then
+            echo "::error::Une méthode déléguée ne correspond plus au SDK"
+            exit 1
+          fi
+
+      - name: Fichier .ipa non signé
+        run: |
+          app="$RUNNER_TEMP/derived/Build/Products/Release-iphoneos/JusteDM.app"
+          test -d "$app"
+          test -f "$app/guard.js"
+          test -f "$app/services.json"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry JusteDM.ipa Payload
+          ls -la
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: JusteDM-non-signe
+          path: ${{ runner.temp }}/ipa/JusteDM.ipa
+          if-no-files-found: error
+
+      # Adresse fixe du dernier fichier .ipa :
+      # https://github.com/<compte>/<dépôt>/releases/latest/download/JusteDM.ipa
+      - name: Publication du fichier .ipa
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=derniere-version
+          gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$tag" "$RUNNER_TEMP/ipa/JusteDM.ipa" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Dernière version" \
+            --notes "Fichier .ipa non signé, produit par la dernière compilation réussie. À installer sur l'iPhone avec Sideloadly ou AltStore : la marche à suivre est dans la notice du dépôt."
+
+  navigateur:
+    name: Scripts dans WebKit
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Installation de Playwright et de WebKit
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install webkit
+
+      # guard.js et le script pour Safari, sur une maquette de messagerie, dans le moteur
+      # de Safari. Rien ne sort sur le réseau.
+      - name: Scripts dans WebKit
+        run: JUSTEDM_BROWSER=webkit node --test tests/browser/*.test.js
+
+  simulateur:
+    name: Lancement dans le simulateur
+    runs-on: macos-latest
+    timeout-minutes: 30
+    # Cet essai charge la vraie page de connexion du réseau. Il peut échouer pour une
+    # raison extérieure au code : il ne bloque donc pas le reste.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Compilation pour le simulateur
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -quiet \
+            -project JusteDM.xcodeproj \
+            -scheme JusteDM \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/derived" \
+            build
+
+      - name: Réponse du site à cette machine
+        run: |
+          # Point de comparaison : ce que le réseau répond à cette machine, hors de l'app.
+          # Une page vide ici explique une page vide dans le simulateur.
+          agent='Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1'
+          curl -sS -m 30 -A "$agent" -o "$RUNNER_TEMP/connexion.html" \
+            -w 'code %{http_code}, %{size_download} octets, type %{content_type}\n' \
+            'https://www.instagram.com/accounts/login/?next=%2Fdirect%2Finbox%2F' || true
+          head -c 300 "$RUNNER_TEMP/connexion.html" | tr '\n' ' ' || true
+          echo
+
+      - name: Lancement et essai automatique
+        run: |
+          scripts/simulator_smoke_test.sh \
+            "$RUNNER_TEMP/derived/Build/Products/Debug-iphonesimulator/JusteDM.app" \
+            "$RUNNER_TEMP/essai"
+
+      - name: Texte visible à l'écran
+        if: always()
+        run: |
+          for capture in "$RUNNER_TEMP"/essai/*.png; do
+            echo "===== $(basename "$capture") ====="
+            swift scripts/ocr.swift "$capture" || true
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: essai-simulateur
+          path: ${{ runner.temp }}/essai
+          if-no-files-found: warn
