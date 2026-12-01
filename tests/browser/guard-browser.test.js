@@ -124,6 +124,65 @@ test(`guard.js dans un navigateur (${engine})`, { skip: browserType ? false : 'P
     await context.close();
   });
 
+  await t.test('défilement : le script reste au repos pendant que la liste change', async () => {
+    const { context, page } = await open(browser, { allowShared: true, cosmetics: true }, '/direct/t/1/');
+    // Compte les mesures de mise en page, l'opération qui figeait l'affichage.
+    await page.evaluate(() => {
+      window.__measures = 0;
+      const original = Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect = function () {
+        window.__measures += 1;
+        return original.call(this);
+      };
+      const list = document.createElement('div');
+      list.id = 'list';
+      list.setAttribute('role', 'list');
+      list.style.cssText = 'height:400px;overflow-y:auto';
+      document.querySelector('main').appendChild(list);
+      for (let i = 0; i < 300; i++) {
+        const row = document.createElement('div');
+        row.textContent = 'Message ' + i;
+        row.style.height = '40px';
+        list.appendChild(row);
+      }
+    });
+    // Pendant deux secondes : défilement continu, et la page ajoute sans cesse des
+    // messages contenant des liens, comme une liste virtualisée.
+    await page.evaluate(() => new Promise((done) => {
+      const list = document.getElementById('list');
+      let n = 0;
+      const timer = setInterval(() => {
+        list.scrollTop += 30;
+        const row = document.createElement('div');
+        row.innerHTML = '<a href="/p/X' + n + '/">publication</a> <a href="/">accueil</a> <a href="/explore/">recherche</a>';
+        list.appendChild(row);
+        n += 1;
+      }, 30);
+      setTimeout(() => { clearInterval(timer); done(); }, 2000);
+    }));
+    const duringScroll = await page.evaluate(() => window.__measures);
+    assert.ok(duringScroll < 40, `mesures pendant le défilement : ${duringScroll}`);
+    await page.waitForTimeout(1200);
+    assert.equal(await isShown(page, '#list'), true, 'la liste des messages reste visible');
+    assert.equal(await isShown(page, '#composer'), true, 'la zone de saisie reste visible');
+    await context.close();
+  });
+
+  await t.test('une barre qui contient la zone de saisie n\'est jamais cachée', async () => {
+    const { context, page } = await open(browser, { allowShared: true, cosmetics: true }, '/direct/t/1/');
+    await page.evaluate(() => {
+      const bar = document.createElement('div');
+      bar.id = 'composer-bar';
+      bar.style.cssText = 'position:fixed;left:0;right:0;bottom:60px;height:50px;display:flex';
+      bar.innerHTML = '<a href="/">a</a><a href="/explore/">b</a><input id="typing">';
+      document.body.appendChild(bar);
+    });
+    await page.waitForTimeout(900);
+    assert.equal(await isShown(page, '#composer-bar'), true);
+    assert.equal(await isShown(page, '#typing'), true);
+    await context.close();
+  });
+
   await t.test('masquage désactivé : les menus se voient mais ne mènent nulle part', async () => {
     const { context, page } = await open(browser, { allowShared: true, cosmetics: false }, '/direct/inbox/');
     assert.equal(await isShown(page, 'nav#tabs'), true);

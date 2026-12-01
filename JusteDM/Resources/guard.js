@@ -263,6 +263,18 @@ function install(win, config) {
     element.setAttribute(MARK, '');
   }
 
+  // Un élément qui contient une zone de saisie ou une liste qui défile fait partie de
+  // la messagerie : on ne le cache jamais, même s'il contient aussi des liens de menu.
+  var PROTECTED = 'input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="grid"], [role="list"]';
+  function isProtected(node, rect) {
+    if (node.matches(PROTECTED) || node.querySelector(PROTECTED)) return true;
+    // Plus d'un tiers de l'écran : trop grand pour une barre de menu.
+    if (rect.width * rect.height > (win.innerWidth * win.innerHeight) / 3) return true;
+    var style = win.getComputedStyle(node);
+    var scrolls = /(auto|scroll)/.test(style.overflowY + ' ' + style.overflowX);
+    return scrolls && (node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1);
+  }
+
   // Une barre de menu est le plus grand ancêtre mince qui réunit au moins deux
   // liens de navigation différents (accueil, recherche, reels).
   function navContainer(link) {
@@ -271,6 +283,7 @@ function install(win, config) {
       var rect = node.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
       if (Math.min(rect.width, rect.height) > MAX_BAR_THICKNESS) break;
+      if (isProtected(node, rect)) break;
       var kinds = 0;
       for (var i = 0; i < navSelectors.length; i++) {
         if (node.querySelector(navSelectors[i])) kinds += 1;
@@ -280,41 +293,83 @@ function install(win, config) {
     return best;
   }
 
+  // Chaque lien n'est examiné qu'une fois : mesurer la page coûte cher, et la liste
+  // des messages change sans cesse pendant le défilement.
+  var examined = typeof win.WeakSet === 'function' ? new win.WeakSet() : null;
+
   function sweep() {
     if (navSelectors.length) {
       var links = doc.querySelectorAll(navSelectors.join(','));
       for (var i = 0; i < links.length; i++) {
-        var parent = links[i].parentElement;
+        var link = links[i];
+        if (examined) {
+          if (examined.has(link)) continue;
+          examined.add(link);
+        }
+        var parent = link.parentElement;
         if (!parent || parent.closest('[' + MARK + ']')) continue;
-        var container = navContainer(links[i]);
+        var container = navContainer(link);
         if (container) hideElement(container);
       }
     }
+    // Les éléments listés sont déjà cachés par la feuille de style ; ceci la double au
+    // cas où le site l'aurait refusée. Pas de mesure de la page ici.
     for (var j = 0; j < hideSelectors.length; j++) {
       var found = doc.querySelectorAll(hideSelectors[j]);
       for (var k = 0; k < found.length; k++) hideElement(found[k]);
     }
   }
 
-  var scheduled = false;
+  // Pendant un défilement, aucun travail : le balayage attend que le doigt se soit levé.
+  var lastScroll = 0;
+  function markScroll() {
+    lastScroll = Date.now();
+  }
+  var QUIET = 400;
+
+  var timer = null;
   function schedule() {
-    if (scheduled) return;
-    scheduled = true;
-    win.setTimeout(function () {
-      scheduled = false;
+    if (timer !== null) return;
+    timer = win.setTimeout(function run() {
+      var wait = QUIET - (Date.now() - lastScroll);
+      if (wait > 0) {
+        timer = win.setTimeout(run, wait);
+        return;
+      }
+      timer = null;
       sweep();
-    }, 120);
+    }, 300);
+  }
+
+  // Seuls l'ajout d'un lien ou le changement d'une adresse de lien méritent un balayage.
+  function relevant(mutations) {
+    for (var i = 0; i < mutations.length; i++) {
+      var mutation = mutations[i];
+      if (mutation.type === 'attributes') return true;
+      var added = mutation.addedNodes;
+      for (var j = 0; j < added.length; j++) {
+        var node = added[j];
+        if (node.nodeType !== 1) continue;
+        if (node.localName === 'a' || (typeof node.querySelector === 'function' && node.querySelector('a[href]'))) return true;
+      }
+    }
+    return false;
   }
 
   function start() {
     addStyle();
     sweep();
-    new win.MutationObserver(schedule).observe(doc.documentElement, {
+    new win.MutationObserver(function (mutations) {
+      if (relevant(mutations)) schedule();
+    }).observe(doc.documentElement, {
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ['href']
     });
+    win.addEventListener('scroll', markScroll, { capture: true, passive: true });
+    win.addEventListener('touchmove', markScroll, { capture: true, passive: true });
+    win.addEventListener('wheel', markScroll, { capture: true, passive: true });
     win.addEventListener('resize', schedule);
     win.addEventListener('load', schedule);
   }

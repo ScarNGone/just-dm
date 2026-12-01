@@ -306,11 +306,9 @@ function installStandalone(win, config, createPolicy) {
     lastSeen = null;
     evaluate();
   });
-  // Un site monopage change d'adresse sans prévenir. Il modifie alors la page, ce que
-  // l'observateur voit aussitôt ; la minuterie rattrape le reste.
-  whenRootReady(function () {
-    new win.MutationObserver(evaluate).observe(doc.documentElement, { childList: true, subtree: true });
-  });
+  // Un site monopage change d'adresse sans prévenir : une minuterie légère vérifie
+  // l'adresse quatre fois par seconde. Aucun observateur de la page entière, qui
+  // travaillerait à chaque message affiché pendant le défilement.
   win.setInterval(evaluate, 250);
 
   return {

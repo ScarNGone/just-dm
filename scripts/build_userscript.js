@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const outputPath = path.join(root, 'userscript/justedm.user.js');
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 // Adresse publique du script : l'extension s'en sert pour proposer les mises à jour.
 const SCRIPT_URL = 'https://raw.githubusercontent.com/ScarNGone/just-dm/main/userscript/justedm.user.js';
 
